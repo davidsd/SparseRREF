@@ -397,8 +397,9 @@ namespace SparseRREF {
 				if constexpr (std::is_same_v<T, bool>) {
 					sparse_vec_add(mat[r], mat[row], F);
 				}
-				else {
-					sparse_vec_sub_mul(mat[r], mat[row], *mat.find(r, col), F);
+				// the entry can be gone if the pivots come from another prime
+				else if (auto* entry = mat.find(r, col)) {
+					sparse_vec_sub_mul(mat[r], mat[row], *entry, F);
 				}
 			};
 
@@ -1098,6 +1099,15 @@ namespace SparseRREF {
 		triangular_solver_2(mat, n_pivots, F, opt);
 	}
 
+	// The entry of a pivot that another prime has found. This prime can divide it.
+	template <typename T, typename index_t>
+	T& known_pivot_entry(sparse_mat<T, index_t>& mat, const pivot_t<index_t>& pivot) {
+		T* entry = mat.find(pivot.r, pivot.c);
+		if (entry == nullptr)
+			throw std::runtime_error("sparse_mat_direct_rref: a pivot vanishes modulo this prime");
+		return *entry;
+	}
+
 	template <typename T, typename index_t>
 	std::vector<pivot_t<index_t>> sparse_mat_direct_rref_part(sparse_mat<T, index_t>& mat,
 		const std::vector<std::vector<pivot_t<index_t>>>& sub_pivots,
@@ -1140,7 +1150,7 @@ namespace SparseRREF {
 			// rescale the pivots
 			pool.detach_loop(0, pivs.size(), [&](size_t j) {
 				auto [r, c] = pivs[j];
-				T scalar = scalar_inv(*mat.find(r, c), F);
+				T scalar = scalar_inv(known_pivot_entry(mat, pivs[j]), F);
 				sparse_vec_rescale(mat[r], scalar, F);
 				mat[r].reserve(mat[r].nnz());
 				});
@@ -1193,7 +1203,16 @@ namespace SparseRREF {
 			std::fill(rowset.begin(), rowset.end(), 0);
 		}
 
+		// the rows of the first pivots have, at most, entries in the columns of these pivots,
+		// so that they reduce to unit vectors; this prime can show another entry
+		bit_array first_cols(mat.ncol);
+		for (auto [r, c] : pivots[0])
+			first_cols.insert(c);
 		for (auto [r, c] : pivots[0]) {
+			for (auto [ind, val] : mat[r]) {
+				if (val != 0 && !first_cols.test(ind))
+					throw std::runtime_error("sparse_mat_direct_rref: a row that is a unit vector modulo another prime is not one modulo this prime");
+			}
 			mat[r].zero();
 			mat[r].push_back(c, 1);
 		}
@@ -1255,7 +1274,7 @@ namespace SparseRREF {
 				// rescale the pivots
 				pool.detach_loop(0, used_pivots.size(), [&](size_t j) {
 					auto [r, c] = used_pivots[j];
-					T scalar = scalar_inv(*mat.find(r, c), F);
+					T scalar = scalar_inv(known_pivot_entry(mat, used_pivots[j]), F);
 					sparse_vec_rescale(mat[r], scalar, F);
 					mat[r].reserve(mat[r].nnz());
 					});
@@ -1714,6 +1733,12 @@ namespace SparseRREF {
 	// Therefore, we assume that here. If the user is dealing with a very special matrix,
 	// it is better to do it manually because usually there would be other problems from math side.
 	// 
+	// Every later prime is compared with the first: if a pivot vanishes, or the reduced matrix has
+	// its nonzero entries at other positions, one of the two primes is unlucky. The residues of the two
+	// cannot be combined then, and the function throws std::runtime_error. For example,
+	// [[1, p, 1]] reduces to [[1, 0, 1]] on F_p. What is not noticed is a row that vanishes on the
+	// first field only, as in the example above.
+	// 
 	// checkrank is only used for sparse_mat_inverse
 	template <typename index_t>
 	std::vector<std::vector<pivot_t<index_t>>> sparse_mat_rref_reconstruct(
@@ -1815,8 +1840,8 @@ namespace SparseRREF {
 
 		// set rows not in pivots to zero, in the result as well: the later primes do not
 		// complete them (they can have entries only in columns of negative weight)
+		std::vector<index_t> rowset(mat.nrow, sv); // the pivot column of each row
 		if (!isok) {
-			std::vector<index_t> rowset(mat.nrow, sv);
 			for (auto p : pivots)
 				for (auto [r, c] : p)
 					rowset[r] = c;
@@ -1857,12 +1882,19 @@ namespace SparseRREF {
 				triangular_solver_2(matul, pivots, F, opt);
 			}
 			std::vector<int> flags(nthreads, 1);
+			std::atomic<bool> same_positions = true;
 
 			pool.detach_loop<size_t>(0, leftrows.size(), [&](size_t i) {
 				if (opt->abort)
 					return;
 				size_t row = leftrows[i];
 				auto id = SparseRREF::thread_id();
+				const ulong* pivot_entry = matul.find(row, rowset[row]);
+				if (pivot_entry == nullptr || *pivot_entry != 1
+					|| !std::ranges::equal(matul[row].index_span(), matz[row].index_span())) {
+					same_positions = false;
+					return;
+				}
 				for (size_t j = 0; j < matul[row].nnz(); j++) {
 					matz[row][j] = CRT(matz[row][j], mod, matul[row][j], prime);
 					if (flags[id])
@@ -1873,6 +1905,12 @@ namespace SparseRREF {
 			pool.wait();
 			if (opt->abort)
 				break;
+
+			if (!same_positions) {
+				opt->verbose = verbose;
+				throw std::runtime_error("sparse_mat_rref_reconstruct: modulo the prime " + std::to_string(prime)
+					+ " the reduced matrix has its nonzero entries at other positions than modulo the first prime");
+			}
 
 			for (auto f : flags)
 				isok = isok && f;
