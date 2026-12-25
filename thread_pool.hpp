@@ -2098,19 +2098,34 @@ private:
         }
         for (std::size_t i = 0; i < thread_count; ++i)
         {
-            threads[i] = thread_t(
-                [this, i]
-#ifdef __cpp_lib_jthread
-                (const std::stop_token& stop_token)
-                {
-                    worker(stop_token, i);
-                }
-#else
-                {
-                    worker(i);
-                }
+#ifdef __cpp_exceptions
+            try
+            {
 #endif
-            );
+                threads[i] = thread_t(
+                    [this, i]
+#ifdef __cpp_lib_jthread
+                    (const std::stop_token& stop_token)
+                    {
+                        worker(stop_token, i);
+                    }
+#else
+                    {
+                        worker(i);
+                    }
+#endif
+                );
+#ifdef __cpp_exceptions
+            }
+            catch (...)
+            {
+                // The system refused this thread. Only the first i exist, and `wait()` must not wait for the others.
+                const std::scoped_lock tasks_lock(tasks_mutex);
+                tasks_running -= thread_count - i;
+                thread_count = i;
+                throw;
+            }
+#endif
         }
     }
 
