@@ -1813,7 +1813,8 @@ namespace SparseRREF {
 		if (opt->abort)
 			return pivots;
 
-		// set rows not in pivots to zero
+		// set rows not in pivots to zero, in the result as well: the later primes do not
+		// complete them (they can have entries only in columns of negative weight)
 		if (!isok) {
 			std::vector<index_t> rowset(mat.nrow, sv);
 			for (auto p : pivots)
@@ -1822,7 +1823,10 @@ namespace SparseRREF {
 			for (size_t i = 0; i < mat.nrow; i++)
 				if (rowset[i] == sv) {
 					mat[i].clear();
+					matz[i].clear();
+					matq[i].clear();
 				}
+			std::erase_if(leftrows, [&](size_t row) { return rowset[row] == sv; });
 		}
 
 		while (!isok && !opt->abort) {
