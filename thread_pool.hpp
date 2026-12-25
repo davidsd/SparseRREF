@@ -1816,6 +1816,19 @@ public:
         }
     }
 
+#ifdef __cpp_exceptions
+    /**
+     * @brief Set the function that receives an exception thrown by a detached task. Without it such an exception is lost, and the caller of `wait()` cannot know that the task did not finish.
+     *
+     * @param handler A function with one argument, the exception as an `std::exception_ptr`. It is called in the thread that ran the task, possibly in several threads at once, and must not throw.
+     */
+    template <typename F>
+    void set_exception_func(F&& handler)
+    {
+        exception_func = std::forward<F>(handler);
+    }
+#endif
+
     /**
      * @brief Parallelize a loop by automatically splitting it into blocks and submitting each block separately to the queue, with the specified priority. The block function takes two arguments, the start and end of the block, so that it is only called once per block, but it is up to the user to make sure the block function correctly deals with all the indices in each block. If the block function has a return value, get a `BS::multi_future` for the eventual returned values. If the block function has no return value, get a `BS::multi_future<void>` which can be used to wait until all the tasks finish.
      *
@@ -2322,6 +2335,7 @@ private:
                 }
                 catch (...)
                 {
+                    exception_func(std::current_exception());
                 }
 #endif
             }
@@ -2359,6 +2373,13 @@ private:
      * @brief A cleanup function to run in each thread right before it is destroyed, which will happen when the pool is destructed or reset. The function must have no return value, and can either take one argument, the thread index of type `std::size_t`, or zero arguments. The cleanup function must not throw any exceptions, as that will result in program termination. Any exceptions must be handled explicitly within the function. The default is an empty function, i.e., no cleanup will be performed.
      */
     move_only_function<void(std::size_t)> cleanup_func = [](std::size_t) {};
+
+#ifdef __cpp_exceptions
+    /**
+     * @brief The function that receives an exception thrown by a detached task. The default ignores it.
+     */
+    move_only_function<void(std::exception_ptr)> exception_func = [](std::exception_ptr) {};
+#endif
 
     /**
      * @brief An initialization function to run in each thread before it starts executing any submitted tasks. The function must have no return value, and can either take one argument, the thread index of type `std::size_t`, or zero arguments. It will be executed exactly once per thread, when the thread is first constructed. The initialization function must not throw any exceptions, as that will result in program termination. Any exceptions must be handled explicitly within the function. The default is an empty function, i.e., no initialization will be performed.
